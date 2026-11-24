@@ -20,6 +20,9 @@ class Settings(BaseSettings):
     access_token_ttl_minutes: int = 15
     refresh_token_ttl_days: int = 30
 
+    employee_max_failed_attempts: int = 5
+    employee_block_minutes: int = 15
+
     # "fake" — только для dev и test; реальные провайдеры подключаются отдельной задачей
     sms_provider: str = "fake"
 
