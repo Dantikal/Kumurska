@@ -3,8 +3,8 @@ from sqlalchemy import select
 
 from app.core.errors import ApiError
 from app.core.passwords import hash_password
-from app.modules.admin.dependencies import require_role
-from app.modules.admin.models import AuditLog, Employee, EmployeeRole, EmployeeStatusgit
+from app.modules.admin.dependencies import Staff, require_role
+from app.modules.admin.models import AuditLog, Employee, EmployeeRole, EmployeeStatus
 
 
 async def _create_test_employee(
@@ -195,9 +195,15 @@ async def test_loyalty_admin_role_is_allowed():
     )
 
     dependency = require_role("loyalty_admin")
-    result = await dependency(employee)
+    result = await dependency(
+        Staff(
+            id=employee.id,
+            roles=frozenset({employee.role.value}),
+        )
+    )
 
-    assert result is employee
+    assert result.id == employee.id
+    assert result.roles == frozenset({"loyalty_admin"})
 
 
 @pytest.mark.anyio
@@ -209,9 +215,15 @@ async def test_super_admin_can_access_loyalty_role():
     )
 
     dependency = require_role("loyalty_admin")
-    result = await dependency(employee)
+    result = await dependency(
+        Staff(
+            id=employee.id,
+            roles=frozenset({employee.role.value}),
+        )
+    )
 
-    assert result is employee
+    assert result.id == employee.id
+    assert result.roles == frozenset({"super_admin"})
 
 
 @pytest.mark.anyio
@@ -225,7 +237,12 @@ async def test_content_manager_is_forbidden_from_loyalty_role():
     dependency = require_role("loyalty_admin")
 
     with pytest.raises(ApiError):
-        await dependency(employee)
+        await dependency(
+            Staff(
+                id=employee.id,
+                roles=frozenset({employee.role.value}),
+            )
+        )
 
 
 @pytest.mark.anyio

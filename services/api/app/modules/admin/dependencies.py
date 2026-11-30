@@ -1,4 +1,6 @@
 from collections.abc import Callable
+from dataclasses import dataclass
+from uuid import UUID
 
 from fastapi import Depends
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -14,6 +16,12 @@ from app.modules.admin.tokens import (
 )
 
 _bearer = HTTPBearer(auto_error=False)
+
+
+@dataclass(frozen=True)
+class Staff:
+    id: UUID
+    roles: frozenset[str]
 
 
 async def get_employee_claims(
@@ -62,18 +70,28 @@ async def get_current_employee(
     return employee
 
 
+async def get_current_staff(
+    employee: Employee = Depends(get_current_employee),
+) -> Staff:
+    """Совместимый адаптер для content-admin старого API."""
+    return Staff(
+        id=employee.id,
+        roles=frozenset({employee.role.value}),
+    )
+
+
 def require_role(required_role: str) -> Callable:
     async def dependency(
-        employee: Employee = Depends(get_current_employee),
-    ) -> Employee:
-        if employee.role.value not in {required_role, "super_admin"}:
+        staff: Staff = Depends(get_current_staff),
+    ) -> Staff:
+        if required_role not in staff.roles and "super_admin" not in staff.roles:
             raise ApiError(
                 403,
                 "FORBIDDEN",
                 "Недостаточно прав",
             )
 
-        return employee
+        return staff
 
     return dependency
 
