@@ -109,7 +109,12 @@ async def apply_purchase_rewards(
         )
 
     account, current_level = account_data
-
+    if points_to_redeem > account.balance:
+        raise ApiError(
+            409,
+            "INSUFFICIENT_POINTS",
+            "Недостаточно бонусных баллов для списания",
+        )
     level = await repository.get_level_for_purchase(
         session,
         current_level.threshold,

@@ -1,3 +1,4 @@
+import asyncio
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from uuid import UUID, uuid4
@@ -62,6 +63,60 @@ async def create_purchase(
     await session.flush()
 
     return purchase
+
+
+@pytest.mark.anyio
+async def test_confirm_purchase_with_insufficient_points(session_factory):
+    async with session_factory() as session:
+        user = await create_user(session, "+996700000132")
+
+        level = LoyaltyLevel(
+            name="Тестовый уровень",
+            cashback_percent=Decimal("5.00"),
+            threshold=Decimal("0"),
+            effective_from=datetime(2026, 1, 1, tzinfo=UTC),
+        )
+        session.add(level)
+        await session.flush()
+
+        account = BonusAccount(
+            user_id=user.id,
+            level_id=level.id,
+            balance=100,
+            accumulated_total=Decimal("0"),
+        )
+        session.add(account)
+
+        purchase = Purchase(
+            user_id=user.id,
+            source="test",
+            external_id=str(uuid4()),
+            total_amount=Decimal("1000.00"),
+            paid_amount=Decimal("1000.00"),
+            points_to_redeem=300,
+            purchased_at=datetime(2026, 10, 12, tzinfo=UTC),
+            status=PurchaseStatus.PENDING,
+        )
+        session.add(purchase)
+        await session.flush()
+
+        with pytest.raises(ApiError) as exc_info:
+            await confirm_purchase(session, purchase.id)
+
+        assert exc_info.value.status_code == 409
+        assert exc_info.value.code == "INSUFFICIENT_POINTS"
+        assert account.balance == 100
+        assert account.accumulated_total == Decimal("0")
+        assert purchase.status == PurchaseStatus.PENDING
+
+        transactions = await loyalty_service.repository.get_purchase_transactions(
+            session,
+            purchase.id,
+            user.id,
+        )
+        assert transactions == []
+
+        await session.rollback()
 
 
 async def create_bonus_data(
@@ -690,6 +745,81 @@ async def test_record_purchase_does_not_create_duplicate(session_factory):
         assert len(items) == 1
 
         await session.commit()
+
+
+@pytest.mark.anyio
+async def test_record_purchase_handles_concurrent_duplicate_requests(
+    session_factory,
+    monkeypatch,
+):
+    async with session_factory() as session:
+        user = await create_user(session, "+996700000140")
+        await session.commit()
+        user_id = user.id
+
+    data = PurchaseCreate(
+        source="test",
+        external_id="external-concurrent-001",
+        user_id=user_id,
+        items=[
+            {
+                "name": "Тестовый товар",
+                "quantity": 1,
+                "unit_price": Decimal("1000.00"),
+                "line_total": Decimal("1000.00"),
+            }
+        ],
+        total_amount=Decimal("1000.00"),
+        paid_amount=Decimal("1000.00"),
+        purchased_at=datetime(2026, 10, 12, tzinfo=UTC),
+    )
+
+    original_lookup = repository.get_purchase_by_external_id
+    lookup_calls = 0
+    both_checked = asyncio.Event()
+
+    async def synchronized_lookup(session, source, external_id):
+        nonlocal lookup_calls
+        lookup_calls += 1
+
+        if lookup_calls == 2:
+            both_checked.set()
+
+        if lookup_calls <= 2:
+            await both_checked.wait()
+
+        return await original_lookup(session, source, external_id)
+
+    monkeypatch.setattr(
+        repository,
+        "get_purchase_by_external_id",
+        synchronized_lookup,
+    )
+
+    async def create_concurrently():
+        async with session_factory() as session:
+            purchase = await record_purchase(session, data)
+            await session.commit()
+            return purchase.id
+
+    first_id, second_id = await asyncio.gather(
+        create_concurrently(),
+        create_concurrently(),
+    )
+
+    assert first_id == second_id
+
+    async with session_factory() as session:
+        purchase = await repository.get_purchase_by_external_id(
+            session,
+            data.source,
+            data.external_id,
+        )
+
+        assert purchase is not None
+
+        items = await repository.get_purchase_items(session, purchase.id)
+        assert len(items) == 1
 
 
 @pytest.mark.anyio

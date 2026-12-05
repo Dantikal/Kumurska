@@ -1,14 +1,14 @@
 """add points to redeem to purchases
 
 Revision ID: 17ff4d1d3e8b
-Revises: f98e66cf65cb
+Revises: 0f658e8bab94
 """
 
 import sqlalchemy as sa
 from alembic import op
 
 revision = "17ff4d1d3e8b"
-down_revision = "f98e66cf65cb"
+down_revision = "0f658e8bab94"
 branch_labels = None
 depends_on = None
 

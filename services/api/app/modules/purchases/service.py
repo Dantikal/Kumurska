@@ -2,6 +2,7 @@
 
 from uuid import UUID
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ApiError
@@ -36,7 +37,20 @@ async def record_purchase(
         status=PurchaseStatus.PENDING,
     )
 
-    purchase = await repository.create_purchase(session, purchase)
+    try:
+        async with session.begin_nested():
+            purchase = await repository.create_purchase(session, purchase)
+    except IntegrityError:
+        existing_purchase = await repository.get_purchase_by_external_id(
+            session,
+            data.source,
+            data.external_id,
+        )
+
+        if existing_purchase is not None:
+            return existing_purchase
+
+        raise
 
     items = [
         PurchaseItem(
