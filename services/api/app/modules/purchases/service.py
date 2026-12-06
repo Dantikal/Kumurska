@@ -1,12 +1,10 @@
-"""Бизнес-логика и транзакции."""
-
+from decimal import Decimal
 from uuid import UUID
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ApiError
-from app.modules.loyalty import service as loyalty_service
 from app.modules.purchases import repository
 from app.modules.purchases.models import Purchase, PurchaseItem, PurchaseStatus
 from app.modules.purchases.schemas import PurchaseCreate, PurchaseRead
@@ -68,11 +66,25 @@ async def record_purchase(
     return purchase
 
 
+async def get_total_amounts_by_ids(
+    session: AsyncSession,
+    purchase_ids: list[UUID],
+    user_id: UUID,
+) -> dict[UUID, Decimal]:
+    return await repository.get_total_amounts_by_ids(
+        session,
+        purchase_ids,
+        user_id,
+    )
+
+
 async def get_purchase_details(
     session: AsyncSession,
     purchase_id: UUID,
     user_id: UUID,
 ) -> PurchaseRead:
+    from app.modules.loyalty import service as loyalty_service
+
     purchase = await repository.get_purchase(
         session,
         purchase_id,
@@ -116,6 +128,8 @@ async def confirm_purchase(
     session: AsyncSession,
     purchase_id: UUID,
 ) -> Purchase:
+    from app.modules.loyalty import service as loyalty_service
+
     purchase = await repository.get_purchase_for_update(
         session,
         purchase_id,
