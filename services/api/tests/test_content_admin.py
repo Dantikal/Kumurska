@@ -10,6 +10,7 @@ from app.integrations.storage import FakeImageStorage, StorageError, get_image_s
 from app.main import app
 from app.modules.admin.dependencies import Staff, get_current_staff
 from app.modules.content import admin_service, repository
+from app.modules.stores.models import Store, StoreStatus
 
 ADMIN = "/api/v1/admin/content"
 NOW = datetime.now(UTC)
@@ -163,7 +164,12 @@ async def test_promotion_visible_to_clients_only_while_published(admin, session_
 @pytest.mark.anyio
 async def test_event_visible_to_clients_only_while_published(admin):
     starts = (NOW + timedelta(days=2)).isoformat()
-    event = await _create(admin, "events", starts_at=starts)
+    event = await _create(
+        admin,
+        "events",
+        starts_at=starts,
+        all_stores=True,
+    )
 
     async def client_ids() -> set:
         response = await admin.get("/api/v1/content/events")
@@ -188,7 +194,12 @@ async def test_event_visible_to_clients_only_while_published(admin):
 
 @pytest.mark.anyio
 async def test_edit_of_published_event_is_visible_to_clients(admin):
-    event = await _create(admin, "events", starts_at=(NOW + timedelta(days=2)).isoformat())
+    event = await _create(
+        admin,
+        "events",
+        starts_at=(NOW + timedelta(days=2)).isoformat(),
+        all_stores=True,
+    )
     await _action(admin, "events", event["id"], "publish")
 
     response = await admin.patch(f"{ADMIN}/events/{event['id']}", json={"title": "Новое название"})
@@ -205,7 +216,13 @@ async def test_edit_of_published_event_is_visible_to_clients(admin):
 @pytest.mark.parametrize("kind", ["promotions", "events"])
 @pytest.mark.anyio
 async def test_forbidden_transitions_return_409(admin, kind):
-    item = await _create(admin, kind, starts_at=STARTS, ends_at=ENDS)
+    item = await _create(
+        admin,
+        kind,
+        starts_at=STARTS,
+        ends_at=ENDS,
+        all_stores=True,
+    )
 
     async def expect_409(action: str, current: str) -> None:
         response = await _action(admin, kind, item["id"], action)
@@ -263,12 +280,235 @@ async def test_publish_without_required_fields_returns_422(admin, kind, fields, 
 async def test_draft_becomes_publishable_after_patch(admin):
     promotion = await _create(admin, "promotions")
     response = await admin.patch(
-        f"{ADMIN}/promotions/{promotion['id']}", json={"starts_at": STARTS, "ends_at": ENDS}
+        f"{ADMIN}/promotions/{promotion['id']}",
+        json={
+            "starts_at": STARTS,
+            "ends_at": ENDS,
+            "all_stores": True,
+        },
     )
     assert response.status_code == 200
     response = await _action(admin, "promotions", promotion["id"], "publish")
     assert response.status_code == 200
     assert response.json()["status"] == "published"
+
+
+@pytest.mark.anyio
+async def test_publish_without_store_scope_returns_422(admin):
+    promotion = await _create(
+        admin,
+        "promotions",
+        starts_at=STARTS,
+        ends_at=ENDS,
+    )
+
+    response = await _action(admin, "promotions", promotion["id"], "publish")
+
+    assert response.status_code == 422
+    error = response.json()["error"]
+    assert error["code"] == "VALIDATION_ERROR"
+    assert error["details"]["fields"][0]["field"] == "all_stores"
+
+    stored = await admin.get(f"{ADMIN}/promotions/{promotion['id']}")
+    assert stored.json()["status"] == "draft"
+
+
+@pytest.mark.anyio
+async def test_publish_without_selected_stores_returns_422(admin):
+    promotion = await _create(
+        admin,
+        "promotions",
+        starts_at=STARTS,
+        ends_at=ENDS,
+        all_stores=False,
+    )
+
+    response = await _action(admin, "promotions", promotion["id"], "publish")
+
+    assert response.status_code == 422
+    error = response.json()["error"]
+    assert error["code"] == "VALIDATION_ERROR"
+    assert error["details"]["fields"][0]["field"] == "store_ids"
+
+    stored = await admin.get(f"{ADMIN}/promotions/{promotion['id']}")
+    assert stored.json()["status"] == "draft"
+
+
+@pytest.mark.anyio
+async def test_publish_for_all_stores_returns_200(admin):
+    promotion = await _create(
+        admin,
+        "promotions",
+        starts_at=STARTS,
+        ends_at=ENDS,
+        all_stores=True,
+    )
+
+    response = await _action(admin, "promotions", promotion["id"], "publish")
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "published"
+    assert response.json()["all_stores"] is True
+    assert response.json()["store_ids"] == []
+
+
+@pytest.mark.anyio
+async def test_publish_for_selected_store_returns_200(admin, session_factory):
+    store = Store(
+        name="Тестовый магазин",
+        city="Бишкек",
+        address="Тестовая улица, 1",
+        status=StoreStatus.ACTIVE,
+        api_key=f"test-{uuid4()}",
+    )
+
+    async with session_factory() as session:
+        session.add(store)
+        await session.commit()
+        store_id = str(store.id)
+
+    promotion = await _create(
+        admin,
+        "promotions",
+        starts_at=STARTS,
+        ends_at=ENDS,
+        all_stores=False,
+        store_ids=[store_id],
+    )
+
+    response = await _action(admin, "promotions", promotion["id"], "publish")
+
+    assert response.status_code == 200
+    assert response.json()["all_stores"] is False
+    assert response.json()["store_ids"] == [store_id]
+
+
+@pytest.mark.anyio
+async def test_closed_store_cannot_be_selected(admin, session_factory):
+    store = Store(
+        name="Закрытый магазин",
+        city="Бишкек",
+        address="Тестовая улица, 2",
+        status=StoreStatus.CLOSED,
+        api_key=f"test-{uuid4()}",
+    )
+
+    async with session_factory() as session:
+        session.add(store)
+        await session.commit()
+        store_id = str(store.id)
+
+    response = await admin.post(
+        f"{ADMIN}/promotions",
+        json={
+            "title": "Тестовая акция",
+            "all_stores": False,
+            "store_ids": [store_id],
+        },
+    )
+
+    assert response.status_code == 422
+    error = response.json()["error"]
+    assert error["code"] == "VALIDATION_ERROR"
+    assert error["details"]["fields"][0]["field"] == "store_ids"
+
+
+@pytest.mark.anyio
+async def test_cannot_add_store_when_all_stores_is_true(admin, session_factory):
+    store = Store(
+        name="Тестовый магазин",
+        city="Бишкек",
+        address="Тестовая улица, 3",
+        status=StoreStatus.ACTIVE,
+        api_key=f"test-{uuid4()}",
+    )
+
+    async with session_factory() as session:
+        session.add(store)
+        await session.commit()
+        store_id = str(store.id)
+
+    promotion = await _create(
+        admin,
+        "promotions",
+        all_stores=True,
+    )
+
+    response = await admin.patch(
+        f"{ADMIN}/promotions/{promotion['id']}",
+        json={"store_ids": [store_id]},
+    )
+
+    assert response.status_code == 422
+    error = response.json()["error"]
+    assert error["code"] == "VALIDATION_ERROR"
+    assert error["details"]["fields"][0]["field"] == "store_ids"
+
+
+@pytest.mark.anyio
+async def test_switching_to_all_stores_clears_selected_stores(admin, session_factory):
+    store = Store(
+        name="Тестовый магазин",
+        city="Бишкек",
+        address="Тестовая улица, 4",
+        status=StoreStatus.ACTIVE,
+        api_key=f"test-{uuid4()}",
+    )
+
+    async with session_factory() as session:
+        session.add(store)
+        await session.commit()
+        store_id = str(store.id)
+
+    promotion = await _create(
+        admin,
+        "promotions",
+        all_stores=False,
+        store_ids=[store_id],
+    )
+
+    response = await admin.patch(
+        f"{ADMIN}/promotions/{promotion['id']}",
+        json={"all_stores": True},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["all_stores"] is True
+    assert response.json()["store_ids"] == []
+
+
+@pytest.mark.anyio
+async def test_switching_to_selected_stores_assigns_stores(admin, session_factory):
+    store = Store(
+        name="Тестовый магазин",
+        city="Бишкек",
+        address="Тестовая улица, 5",
+        status=StoreStatus.ACTIVE,
+        api_key=f"test-{uuid4()}",
+    )
+
+    async with session_factory() as session:
+        session.add(store)
+        await session.commit()
+        store_id = str(store.id)
+
+    promotion = await _create(
+        admin,
+        "promotions",
+        all_stores=True,
+    )
+
+    response = await admin.patch(
+        f"{ADMIN}/promotions/{promotion['id']}",
+        json={
+            "all_stores": False,
+            "store_ids": [store_id],
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["all_stores"] is False
+    assert response.json()["store_ids"] == [store_id]
 
 
 @pytest.mark.parametrize("kind", ["promotions", "events"])
@@ -311,7 +551,13 @@ async def test_dates_without_timezone_are_rejected(admin):
 @pytest.mark.parametrize("state", ["published", "unpublished"])
 @pytest.mark.anyio
 async def test_required_fields_cannot_be_cleared_after_publish(admin, state):
-    promotion = await _create(admin, "promotions", starts_at=STARTS, ends_at=ENDS)
+    promotion = await _create(
+        admin,
+        "promotions",
+        starts_at=STARTS,
+        ends_at=ENDS,
+        all_stores=True,
+    )
     await _action(admin, "promotions", promotion["id"], "publish")
     if state == "unpublished":
         await _action(admin, "promotions", promotion["id"], "unpublish")
@@ -351,9 +597,21 @@ async def test_invalid_patch_returns_422(admin, body):
 async def test_list_includes_drafts_and_filters_by_status(admin):
     draft = await _create(admin, "promotions", title="Черновик")
     published = await _create(
-        admin, "promotions", title="Опубликована", starts_at=STARTS, ends_at=ENDS
+        admin,
+        "promotions",
+        title="Опубликована",
+        starts_at=STARTS,
+        ends_at=ENDS,
+        all_stores=True,
     )
-    withdrawn = await _create(admin, "promotions", title="Снята", starts_at=STARTS, ends_at=ENDS)
+    withdrawn = await _create(
+        admin,
+        "promotions",
+        title="Снята",
+        starts_at=STARTS,
+        ends_at=ENDS,
+        all_stores=True,
+    )
     await _action(admin, "promotions", published["id"], "publish")
     await _action(admin, "promotions", withdrawn["id"], "publish")
     await _action(admin, "promotions", withdrawn["id"], "unpublish")

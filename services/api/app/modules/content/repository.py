@@ -5,6 +5,7 @@ from uuid import UUID
 
 from sqlalchemy import and_, or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.modules.content.models import (
     ContentStatus,
@@ -88,7 +89,7 @@ async def list_for_admin[T: AdminContent](
     cursor: tuple[datetime, UUID] | None = None,
 ) -> list[T]:
     """Все записи, включая черновики, от новых к старым. Возвращает limit + 1 запись."""
-    query = select(model)
+    query = select(model).options(selectinload(model.stores))
     if status is not None:
         query = query.where(model.status == status)
     if q:
@@ -106,7 +107,7 @@ async def get_for_admin[T: AdminContent](
     item_id: UUID,
     for_update: bool = False,
 ) -> T | None:
-    query = select(model).where(model.id == item_id)
+    query = select(model).options(selectinload(model.stores)).where(model.id == item_id)
     if for_update:
         # Параллельные publish/PATCH одной записи выполняются по очереди
         query = query.with_for_update()

@@ -1,6 +1,7 @@
 # app/modules/content/models.py
 from datetime import datetime
 from enum import StrEnum
+from uuid import UUID
 
 from sqlalchemy import (
     Boolean,
@@ -11,10 +12,15 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
 )
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
 from app.core.models import IdMixin, TimestampMixin, enum_column
+from app.modules.stores.models import (
+    Store,
+    event_stores,
+    promotion_stores,
+)
 
 
 class ContentStatus(StrEnum):
@@ -51,6 +57,12 @@ class Promotion(IdMixin, TimestampMixin, Base):
     status: Mapped[ContentStatus] = mapped_column(
         enum_column(ContentStatus), default=ContentStatus.DRAFT
     )
+    all_stores: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=None)
+    stores: Mapped[list[Store]] = relationship(secondary=promotion_stores)
+
+    @property
+    def store_ids(self) -> list[UUID]:
+        return [store.id for store in self.stores]
 
 
 class Event(IdMixin, TimestampMixin, Base):
@@ -70,6 +82,12 @@ class Event(IdMixin, TimestampMixin, Base):
     status: Mapped[ContentStatus] = mapped_column(
         enum_column(ContentStatus), default=ContentStatus.DRAFT
     )
+    all_stores: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=None)
+    stores: Mapped[list[Store]] = relationship(secondary=event_stores)
+
+    @property
+    def store_ids(self) -> list[UUID]:
+        return [store.id for store in self.stores]
 
 
 class LegalDocument(IdMixin, Base):
