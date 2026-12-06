@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 
 from fastapi import UploadFile
 from pydantic import BaseModel
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ApiError
@@ -17,6 +18,7 @@ from app.integrations.storage import ImageStorage, StorageError
 from app.modules.content import repository
 from app.modules.content.models import ContentStatus, Event, Promotion
 from app.modules.content.repository import AdminContent
+from app.modules.stores.models import Store, StoreStatus
 
 ALLOWED_TRANSITIONS = frozenset(
     {
@@ -43,6 +45,48 @@ MAX_IMAGE_BYTES = 5 * 1024 * 1024
 def _validation_error(fields: list[dict[str, str]]) -> ApiError:
     """Тот же формат, что у ошибок валидации запроса."""
     return ApiError(422, "VALIDATION_ERROR", "Некорректные данные", {"fields": fields})
+
+
+async def _get_stores(
+    session: AsyncSession,
+    store_ids: list[UUID],
+) -> list[Store]:
+    """Возвращает магазины по UUID или ошибку, если хотя бы один не найден."""
+    if not store_ids:
+        return []
+
+    if len(store_ids) != len(set(store_ids)):
+        raise _validation_error(
+            [{"field": "store_ids", "message": "UUID магазинов не должны повторяться"}]
+        )
+
+    result = await session.scalars(select(Store).where(Store.id.in_(store_ids)))
+    stores = list(result.all())
+
+    found_ids = {store.id for store in stores}
+    missing_ids = set(store_ids) - found_ids
+
+    if missing_ids:
+        raise _validation_error(
+            [
+                {
+                    "field": "store_ids",
+                    "message": f"Магазины не найдены: {', '.join(map(str, sorted(missing_ids)))}",
+                }
+            ]
+        )
+    inactive_stores = [str(store.id) for store in stores if store.status != StoreStatus.ACTIVE]
+
+    if inactive_stores:
+        raise _validation_error(
+            [
+                {
+                    "field": "store_ids",
+                    "message": f"Нельзя выбрать закрытые магазины: {', '.join(inactive_stores)}",
+                }
+            ]
+        )
+    return stores
 
 
 # --- курсор: (created_at, id) ------------------------------------------------------
@@ -104,13 +148,31 @@ async def get_item[T: AdminContent](session: AsyncSession, model: type[T], item_
     return await _get_or_404(session, model, item_id)
 
 
-async def create_item[T: AdminContent](session: AsyncSession, model: type[T], data: BaseModel) -> T:
+async def create_item[T: AdminContent](
+    session: AsyncSession,
+    model: type[T],
+    data: BaseModel,
+) -> T:
     """Новая запись всегда создаётся черновиком."""
-    item = model(**data.model_dump(), status=ContentStatus.DRAFT)
+    values = data.model_dump(exclude={"store_ids"})
+    store_ids = data.store_ids
+    if data.all_stores is True and store_ids:
+        raise _validation_error(
+            [
+                {
+                    "field": "store_ids",
+                    "message": "При выборе всех магазинов список должен быть пустым",
+                }
+            ]
+        )
+
+    item = model(**values, status=ContentStatus.DRAFT)
+    item.stores = await _get_stores(session, store_ids)
+
     session.add(item)
     await session.commit()
-    await session.refresh(item)
-    return item
+
+    return await _get_or_404(session, model, item.id)
 
 
 def _check_period(item: AdminContent) -> None:
@@ -131,13 +193,56 @@ def _check_required_for_publish(item: AdminContent) -> None:
             [{"field": field, "message": "Обязательно для публикации"} for field in missing]
         )
 
+    if item.all_stores is None:
+        raise _validation_error([{"field": "all_stores", "message": "Укажите область действия"}])
+
+    if item.all_stores is False and not item.stores:
+        raise _validation_error(
+            [{"field": "store_ids", "message": "Выберите хотя бы один магазин"}]
+        )
+
+    if item.all_stores is True and item.stores:
+        raise _validation_error(
+            [
+                {
+                    "field": "store_ids",
+                    "message": "При выборе всех магазинов список должен быть пустым",
+                }
+            ]
+        )
+
 
 async def update_item[T: AdminContent](
     session: AsyncSession, model: type[T], item_id: UUID, data: BaseModel
 ) -> T:
     """Меняет только переданные поля. Изменения опубликованной записи сразу видны клиентам."""
     item = await _get_or_404(session, model, item_id, for_update=True)
-    changes: dict[str, Any] = data.model_dump(include=data.model_fields_set)
+    changes: dict[str, Any] = data.model_dump(
+        include=data.model_fields_set,
+        exclude={"store_ids"},
+    )
+
+    effective_all_stores = changes.get("all_stores", item.all_stores)
+
+    if effective_all_stores is True and "store_ids" in data.model_fields_set and data.store_ids:
+        raise _validation_error(
+            [
+                {
+                    "field": "store_ids",
+                    "message": "При выборе всех магазинов список должен быть пустым",
+                }
+            ]
+        )
+
+    if "store_ids" in data.model_fields_set:
+        if data.store_ids is None:
+            raise _validation_error(
+                [{"field": "store_ids", "message": "Список магазинов не может быть null"}]
+            )
+        item.stores = await _get_stores(session, data.store_ids)
+    elif changes.get("all_stores") is True:
+        item.stores = []
+
     for field, value in changes.items():
         setattr(item, field, value)
 
@@ -147,8 +252,7 @@ async def update_item[T: AdminContent](
         _check_required_for_publish(item)
 
     await session.commit()
-    await session.refresh(item)
-    return item
+    return await _get_or_404(session, model, item_id)
 
 
 async def change_status[T: AdminContent](
@@ -168,8 +272,7 @@ async def change_status[T: AdminContent](
 
     item.status = target
     await session.commit()
-    await session.refresh(item)
-    return item
+    return await _get_or_404(session, model, item_id)
 
 
 # --- изображения -------------------------------------------------------------------
