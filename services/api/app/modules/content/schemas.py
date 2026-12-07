@@ -6,6 +6,7 @@ from uuid import UUID
 from pydantic import (
     AwareDatetime,
     BaseModel,
+    Field,
     StringConstraints,
     field_validator,
     model_validator,
@@ -82,6 +83,8 @@ class PromotionCreate(BaseModel):
     image_url: ImageUrl | None = None
     starts_at: AwareDatetime | None = None
     ends_at: AwareDatetime | None = None
+    all_stores: bool | None = None
+    store_ids: list[UUID] = Field(default_factory=list)
 
     model_config = {"extra": "forbid"}
 
@@ -99,7 +102,8 @@ class PromotionUpdate(_NoNullTitle):
     image_url: ImageUrl | None = None
     starts_at: AwareDatetime | None = None
     ends_at: AwareDatetime | None = None
-
+    all_stores: bool | None = None
+    store_ids: list[UUID] | None = None
     model_config = {"extra": "forbid"}
 
     @model_validator(mode="after")
@@ -115,6 +119,8 @@ class AdminPromotionRead(BaseModel):
     image_url: str | None
     starts_at: datetime | None
     ends_at: datetime | None
+    all_stores: bool | None
+    store_ids: list[UUID]
     status: ContentStatus
     created_at: datetime
     updated_at: datetime
@@ -128,6 +134,8 @@ class EventCreate(BaseModel):
     starts_at: AwareDatetime | None = None
     ends_at: AwareDatetime | None = None
     is_period: bool = False
+    all_stores: bool | None = None
+    store_ids: list[UUID] = Field(default_factory=list)
 
     model_config = {"extra": "forbid"}
 
@@ -145,6 +153,8 @@ class EventUpdate(_NoNullTitle):
     starts_at: AwareDatetime | None = None
     ends_at: AwareDatetime | None = None
     is_period: bool | None = None
+    all_stores: bool | None = None
+    store_ids: list[UUID] | None = None
 
     model_config = {"extra": "forbid"}
 
@@ -168,6 +178,8 @@ class AdminEventRead(BaseModel):
     starts_at: datetime | None
     ends_at: datetime | None
     is_period: bool
+    all_stores: bool | None
+    store_ids: list[UUID]
     status: ContentStatus
     created_at: datetime
     updated_at: datetime

@@ -13,13 +13,12 @@ import uuid
 from datetime import UTC, date, datetime, timedelta
 
 from anyio import to_thread
-from argon2 import PasswordHasher
-from argon2.exceptions import InvalidHashError, VerificationError
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.errors import ApiError
+from app.core.passwords import hash_password, verify_password
 from app.core.phone import mask_phone
 from app.integrations.sms import SmsProvider
 from app.modules.auth import repository
@@ -41,9 +40,7 @@ from app.modules.loyalty import service as loyalty_service
 from app.modules.users import service as users_service
 from app.modules.users.models import UserStatus
 
-_password_hasher = PasswordHasher()
-# Проверяется, когда у номера нет пароля: время ответа не выдаёт, зарегистрирован ли номер.
-_dummy_password_hash = _password_hasher.hash(secrets.token_urlsafe(16))
+_dummy_password_hash = hash_password(secrets.token_urlsafe(16))
 
 
 # --- ошибки -----------------------------------------------------------------
@@ -170,7 +167,7 @@ async def register(db: AsyncSession, sms: SmsProvider, data: RegisterRequest) ->
 
     password_hash = None
     if data.password is not None:
-        password_hash = await to_thread.run_sync(_password_hasher.hash, data.password)
+        password_hash = await to_thread.run_sync(hash_password, data.password)
 
     payload = {
         "name": data.name,
@@ -204,10 +201,7 @@ async def resend(db: AsyncSession, sms: SmsProvider, verification_id: uuid.UUID)
 
 
 def _password_matches(password_hash: str, password: str) -> bool:
-    try:
-        return _password_hasher.verify(password_hash, password)
-    except (VerificationError, InvalidHashError):
-        return False
+    return verify_password(password_hash, password)
 
 
 def _token_response(tokens: TokenPair) -> TokenResponse:
