@@ -4,8 +4,6 @@ Revision ID: f1c0dbc73cbf
 Revises: 17ff4d1d3e8b, 3c905b3fbb69, 5dc3a74b811b, b5554168f316
 """
 
-from alembic import op
-import sqlalchemy as sa
 
 
 revision = 'f1c0dbc73cbf'
