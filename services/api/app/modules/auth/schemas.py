@@ -17,6 +17,7 @@ class RegisterRequest(BaseModel):
     # Необязателен, пока не решено, остаётся ли вход по паролю (US-02)
     password: Annotated[str | None, Field(min_length=8, max_length=128)] = None
     accepted_terms: bool
+    accepted_privacy: bool
 
     @field_validator("birth_date")
     @classmethod
@@ -32,6 +33,13 @@ class RegisterRequest(BaseModel):
     def _terms_accepted(cls, value: bool) -> bool:
         if not value:
             raise ValueError("Нужно принять условия программы")
+        return value
+
+    @field_validator("accepted_privacy")
+    @classmethod
+    def privacy_accepted(cls, value: bool) -> bool:
+        if not value:
+            raise ValueError("Нужно принять политику конфиденциальности")
         return value
 
 

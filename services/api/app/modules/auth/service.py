@@ -34,6 +34,8 @@ from app.modules.auth.tokens import (
     issue_session_tokens,
     issue_tokens,
 )
+from app.modules.content import repository as content_repository
+from app.modules.content.models import LegalDocumentType
 from app.modules.loyalty import service as loyalty_service
 from app.modules.users import service as users_service
 from app.modules.users.models import UserStatus
@@ -142,6 +144,21 @@ async def register(db: AsyncSession, sms: SmsProvider, data: RegisterRequest) ->
     if await users_service.phone_exists(db, data.phone):
         raise _phone_already_registered()
 
+    terms_document = await content_repository.get_latest_published_document(
+        db,
+        LegalDocumentType.TERMS,
+    )
+    privacy_document = await content_repository.get_latest_published_document(
+        db,
+        LegalDocumentType.PRIVACY,
+    )
+
+    if terms_document is None or privacy_document is None:
+        raise ApiError(
+            503,
+            "LEGAL_DOCUMENTS_NOT_CONFIGURED",
+            "Условия программы или политика конфиденциальности ещё не опубликованы",
+        )
     now = datetime.now(UTC)
     # Повторная отправка формы не должна обходить таймер повторной отправки.
     active = await repository.get_latest_active_otp(db, data.phone, OtpPurpose.REGISTER)
@@ -156,6 +173,8 @@ async def register(db: AsyncSession, sms: SmsProvider, data: RegisterRequest) ->
         "name": data.name,
         "birth_date": data.birth_date.isoformat(),
         "password_hash": password_hash,
+        "terms_document_id": str(terms_document.id),
+        "privacy_document_id": str(privacy_document.id),
     }
     return await _create_and_send(
         db, sms, phone=data.phone, purpose=OtpPurpose.REGISTER, payload=payload, now=now
@@ -247,6 +266,18 @@ async def verify(
         raise _phone_already_registered() from None
 
     await loyalty_service.open_account(db, user.id)
+    await users_service.add_consent(
+        db,
+        user.id,
+        uuid.UUID(payload["terms_document_id"]),
+        now,
+    )
+    await users_service.add_consent(
+        db,
+        user.id,
+        uuid.UUID(payload["privacy_document_id"]),
+        now,
+    )
     tokens = await issue_tokens(db, user.id, device_id)
     await db.commit()
     return _token_response(tokens)
