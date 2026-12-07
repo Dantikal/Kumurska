@@ -20,6 +20,11 @@ from app import models  # noqa: F401  — регистрирует все таб
 from app.core.database import Base, get_db
 from app.integrations.sms import FakeSmsProvider, get_sms_provider
 from app.main import app
+from app.modules.content.models import (
+    LegalDocument,
+    LegalDocumentStatus,
+    LegalDocumentType,
+)
 from app.modules.loyalty.models import LoyaltyLevel
 
 TEST_DATABASE_URL = os.environ.get(
@@ -89,8 +94,10 @@ def session_factory(db_engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:
 
 
 @pytest.fixture
-async def entry_level(session_factory: async_sessionmaker[AsyncSession]) -> LoyaltyLevel:
-    """Начальный уровень (в реальной базе его создаёт сид-миграция)."""
+async def entry_level(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> LoyaltyLevel:
+    """Начальный уровень для тестов."""
     async with session_factory() as session:
         level = LoyaltyLevel(
             name="Базовый",
@@ -101,6 +108,36 @@ async def entry_level(session_factory: async_sessionmaker[AsyncSession]) -> Loya
         session.add(level)
         await session.commit()
         return level
+
+
+@pytest.fixture
+async def published_legal_documents(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Создаёт опубликованные terms и privacy для auth-тестов."""
+    async with session_factory() as session:
+        now = datetime.now(UTC)
+        session.add_all(
+            [
+                LegalDocument(
+                    type=LegalDocumentType.TERMS,
+                    version=1,
+                    title="Условия бонусной программы",
+                    content="Тестовые условия программы",
+                    status=LegalDocumentStatus.PUBLISHED,
+                    published_at=now,
+                ),
+                LegalDocument(
+                    type=LegalDocumentType.PRIVACY,
+                    version=1,
+                    title="Политика конфиденциальности",
+                    content="Тестовая политика конфиденциальности",
+                    status=LegalDocumentStatus.PUBLISHED,
+                    published_at=now,
+                ),
+            ]
+        )
+        await session.commit()
 
 
 @pytest.fixture

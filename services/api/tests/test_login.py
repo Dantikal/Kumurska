@@ -8,7 +8,10 @@ from app.modules.auth.models import RefreshToken
 from app.modules.users.models import User, UserStatus
 from tests.test_otp import FORM, PHONE, error_code, last_code, register, verify
 
-pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("entry_level")]
+pytestmark = [
+    pytest.mark.anyio,
+    pytest.mark.usefixtures("entry_level", "published_legal_documents"),
+]
 
 PASSWORD = FORM["password"]
 
