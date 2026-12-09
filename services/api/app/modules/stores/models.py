@@ -63,3 +63,7 @@ class Store(IdMixin, TimestampMixin, Base):
         unique=True,
         index=True,
     )
+    api_secret_encrypted: Mapped[str | None] = mapped_column(
+        String(255),
+        nullable=True,
+    )

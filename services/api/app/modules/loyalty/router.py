@@ -10,6 +10,7 @@ from app.modules.loyalty.schemas import (
     BonusAccountRead,
     BonusTransactionRead,
     LoyaltyLevelRead,
+    LoyaltyQRRead,
 )
 from app.modules.users.models import User
 
@@ -57,3 +58,16 @@ async def list_transactions(
         cursor=cursor,
         limit=limit,
     )
+
+
+@router.get(
+    "/qr",
+    response_model=LoyaltyQRRead,
+    responses={404: {"model": ErrorResponse}},
+)
+async def get_my_qr(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> LoyaltyQRRead:
+    token = await loyalty_service.get_qr_token(db, current_user.id)
+    return LoyaltyQRRead(token=token)
