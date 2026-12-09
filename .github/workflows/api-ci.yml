@@ -36,6 +36,7 @@ jobs:
       TEST_DATABASE_URL: postgresql+asyncpg://kumurska:kumurska@localhost:5432/kumurska_test
       OTP_SECRET: ci-otp-secret-not-for-production-use
       JWT_SECRET: ci-jwt-secret-not-for-production-use
+      POS_SECRET_ENCRYPTION_KEY: U3CIEZtsdk7bXLqY4A5pFbPqyrZt6qJaTOMUH0tYswM=
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
