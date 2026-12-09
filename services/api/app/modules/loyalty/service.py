@@ -17,6 +17,7 @@ from app.modules.loyalty.models import (
     TransactionStatus,
     TransactionType,
 )
+from app.modules.loyalty.qr import create_qr_token
 from app.modules.loyalty.schemas import (
     BonusAccountRead,
     BonusTransactionRead,
@@ -258,3 +259,21 @@ async def list_transactions(
         next_cursor = _encode_transaction_cursor(visible_transactions[-1])
 
     return Page(items=items, next_cursor=next_cursor)
+
+
+async def get_qr_token(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+) -> str:
+    row = await repository.get_account_with_level(session, user_id)
+
+    if row is None:
+        raise ApiError(
+            404,
+            "BONUS_ACCOUNT_NOT_FOUND",
+            "Бонусный счёт не найден",
+        )
+
+    account, _ = row
+
+    return create_qr_token(account.id)
