@@ -1,12 +1,12 @@
 """Бизнес-логика пользователей."""
 
 import uuid
-from datetime import date
+from datetime import date, datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.users import repository
-from app.modules.users.models import User
+from app.modules.users.models import User, UserConsent
 from app.modules.users.schemas import UserUpdate
 
 
@@ -60,3 +60,19 @@ async def update_profile(
 
     await session.flush()
     return user
+
+
+async def add_consent(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    legal_document_id: uuid.UUID,
+    accepted_at: datetime,
+) -> UserConsent:
+    consent = UserConsent(
+        user_id=user_id,
+        legal_document_id=legal_document_id,
+        accepted_at=accepted_at,
+    )
+    repository.add_consent(session, consent)
+    await session.flush()
+    return consent

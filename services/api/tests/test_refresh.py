@@ -19,7 +19,10 @@ from tests.conftest import DEVICE_ID
 from tests.test_login import complete_registration, login, set_status
 from tests.test_otp import FORM, PHONE, error_code, last_code, register
 
-pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("entry_level")]
+pytestmark = [
+    pytest.mark.anyio,
+    pytest.mark.usefixtures("entry_level", "published_legal_documents"),
+]
 
 OTHER_DEVICE = "0d7c9a52-3b6e-4e8f-8a41-5c2f9e7b1d33"
 

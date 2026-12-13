@@ -16,10 +16,14 @@ from app.integrations.sms import FakeSmsProvider
 from app.modules.auth.dependencies import get_current_user
 from app.modules.auth.models import OtpCode, RefreshToken
 from app.modules.auth.tokens import hash_refresh_token
+from app.modules.content.models import LegalDocument, LegalDocumentType
 from app.modules.loyalty.models import BonusAccount
-from app.modules.users.models import User, UserStatus
+from app.modules.users.models import User, UserConsent, UserStatus
 
-pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("entry_level")]
+pytestmark = [
+    pytest.mark.anyio,
+    pytest.mark.usefixtures("entry_level", "published_legal_documents"),
+]
 
 PHONE = "+996555123456"
 FORM = {
@@ -28,6 +32,7 @@ FORM = {
     "birth_date": "1995-04-12",
     "password": "s3cret-pass",
     "accepted_terms": True,
+    "accepted_privacy": True,
 }
 
 Sessions = async_sessionmaker[AsyncSession]
@@ -109,6 +114,7 @@ async def test_register_without_password(api, sms, session_factory):
         {"phone": "+7 999 123 45 67"},
         {"phone": "12345"},
         {"accepted_terms": False},
+        {"accepted_privacy": False},
         {"birth_date": "2999-01-01"},
         {"name": "   "},
         {"password": "short"},
@@ -132,7 +138,12 @@ async def test_register_resubmit_respects_resend_timer(api, sms):
 # --- verify -----------------------------------------------------------------------
 
 
-async def test_verify_creates_user_account_and_tokens(api, sms, session_factory, entry_level):
+async def test_verify_creates_user_account_and_tokens(
+    api,
+    sms,
+    session_factory,
+    entry_level,
+):
     body = await register(api)
     resp = await verify(api, body["verification_id"], last_code(sms))
 
@@ -150,6 +161,19 @@ async def test_verify_creates_user_account_and_tokens(api, sms, session_factory,
         refresh = (
             await s.execute(select(RefreshToken).where(RefreshToken.user_id == user.id))
         ).scalar_one()
+        consents = list(
+            (await s.execute(select(UserConsent).where(UserConsent.user_id == user.id)))
+            .scalars()
+            .all()
+        )
+        document_ids = [consent.legal_document_id for consent in consents]
+        documents = list(
+            (
+                await s.execute(
+                    select(LegalDocument).where(LegalDocument.id.in_(document_ids))
+                )
+            ).scalars().all()
+        )
         otp = await s.get(OtpCode, uuid.UUID(body["verification_id"]))
 
     assert user.name == FORM["name"]
@@ -158,10 +182,22 @@ async def test_verify_creates_user_account_and_tokens(api, sms, session_factory,
     assert user.password_hash and user.password_hash.startswith("$argon2")
     assert account.level_id == entry_level.id
     assert account.balance == 0
-    # refresh-токен хранится только как хеш
+
+    # Refresh-токен хранится только как хеш.
     assert refresh.token_hash == hash_refresh_token(tokens["refresh_token"])
     assert refresh.token_hash != tokens["refresh_token"]
+
+    # Оба согласия сохранены с датой принятия.
+    assert len(consents) == 2
+    assert all(consent.accepted_at is not None for consent in consents)
     assert otp.consumed_at is not None
+    assert {
+               (document.type, document.version)
+               for document in documents
+           } == {
+               (LegalDocumentType.TERMS, 1),
+               (LegalDocumentType.PRIVACY, 1),
+           }
 
 
 async def test_verify_wrong_code_decrements_attempts(api, sms, session_factory):
