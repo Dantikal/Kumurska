@@ -7,10 +7,12 @@ dependencies = [
   "argon2-cffi>=25.1.0",
   "asyncpg>=0.29",
   "boto3>=1.35",
+  "cryptography>=51.0.1",
   "fastapi>=0.115",
   "pydantic-settings>=2.4",
   "pyjwt>=2.15.1",
   "python-multipart>=0.0.9",
+  "redis>=8.2.0",
   "sqlalchemy[asyncio]>=2.0",
   "uvicorn[standard]>=0.30",
 ]

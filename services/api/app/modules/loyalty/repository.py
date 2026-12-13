@@ -13,6 +13,7 @@ from app.modules.loyalty.models import (
     LoyaltyLevel,
     TransactionStatus,
 )
+from app.modules.users.models import User, UserStatus
 
 
 async def get_entry_level(session: AsyncSession, now: datetime) -> LoyaltyLevel | None:
@@ -141,3 +142,22 @@ async def list_transactions(
 
     result = await session.execute(stmt)
     return list(result.scalars().all())
+
+
+async def get_account_for_pos(
+    session: AsyncSession,
+    account_id: uuid.UUID,
+) -> tuple[BonusAccount, LoyaltyLevel, User] | None:
+    stmt = (
+        select(BonusAccount, LoyaltyLevel, User)
+        .join(LoyaltyLevel, LoyaltyLevel.id == BonusAccount.level_id)
+        .join(User, User.id == BonusAccount.user_id)
+        .where(
+            BonusAccount.id == account_id,
+            BonusAccount.status == AccountStatus.ACTIVE,
+            User.status == UserStatus.ACTIVE,
+        )
+    )
+
+    result = await session.execute(stmt)
+    return result.one_or_none()
