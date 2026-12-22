@@ -1,3 +1,4 @@
+from cryptography.fernet import Fernet
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 INSECURE_SECRET = "change-me"
@@ -15,8 +16,10 @@ class Settings(BaseSettings):
     otp_resend_seconds: int = 60
     otp_max_attempts: int = 5
     otp_secret: str = INSECURE_SECRET
-
+    qr_ttl_seconds: int = 60
     jwt_secret: str = INSECURE_SECRET
+    qr_secret: str = INSECURE_SECRET
+    pos_secret_encryption_key: str = ""
     access_token_ttl_minutes: int = 15
     refresh_token_ttl_days: int = 30
 
@@ -42,13 +45,24 @@ def ensure_prod_secrets(config: Settings) -> None:
         return
     insecure = [
         name
-        for name in ("otp_secret", "jwt_secret")
+        for name in (
+            "otp_secret",
+            "jwt_secret",
+            "qr_secret",
+            "pos_secret_encryption_key",
+        )
         if getattr(config, name) == INSECURE_SECRET or len(getattr(config, name)) < 32
     ]
     if insecure:
         raise RuntimeError(
             f"В prod задайте через окружение (не короче 32 символов): {', '.join(insecure)}"
         )
+    try:
+        Fernet(config.pos_secret_encryption_key.encode())
+    except (TypeError, ValueError) as exc:
+        raise RuntimeError(
+            "POS_SECRET_ENCRYPTION_KEY должен быть корректным Fernet-ключом."
+        ) from exc
 
 
 settings = Settings()

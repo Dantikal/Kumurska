@@ -11,6 +11,7 @@ from app.main import app
 from app.modules.admin.dependencies import Staff, get_current_staff
 from app.modules.content import admin_service, repository
 from app.modules.stores.models import Store, StoreStatus
+from app.modules.stores.security import encrypt_api_secret
 
 ADMIN = "/api/v1/admin/content"
 NOW = datetime.now(UTC)
@@ -360,6 +361,7 @@ async def test_publish_for_selected_store_returns_200(admin, session_factory):
         address="Тестовая улица, 1",
         status=StoreStatus.ACTIVE,
         api_key=f"test-{uuid4()}",
+        api_secret_encrypted=encrypt_api_secret("test-pos-secret"),
     )
 
     async with session_factory() as session:
@@ -391,6 +393,7 @@ async def test_closed_store_cannot_be_selected(admin, session_factory):
         address="Тестовая улица, 2",
         status=StoreStatus.CLOSED,
         api_key=f"test-{uuid4()}",
+        api_secret_encrypted=encrypt_api_secret("test-pos-secret"),
     )
 
     async with session_factory() as session:
@@ -421,6 +424,7 @@ async def test_cannot_add_store_when_all_stores_is_true(admin, session_factory):
         address="Тестовая улица, 3",
         status=StoreStatus.ACTIVE,
         api_key=f"test-{uuid4()}",
+        api_secret_encrypted=encrypt_api_secret("test-pos-secret"),
     )
 
     async with session_factory() as session:
@@ -453,6 +457,7 @@ async def test_switching_to_all_stores_clears_selected_stores(admin, session_fac
         address="Тестовая улица, 4",
         status=StoreStatus.ACTIVE,
         api_key=f"test-{uuid4()}",
+        api_secret_encrypted=encrypt_api_secret("test-pos-secret"),
     )
 
     async with session_factory() as session:
@@ -485,6 +490,7 @@ async def test_switching_to_selected_stores_assigns_stores(admin, session_factor
         address="Тестовая улица, 5",
         status=StoreStatus.ACTIVE,
         api_key=f"test-{uuid4()}",
+        api_secret_encrypted=encrypt_api_secret("test-pos-secret"),
     )
 
     async with session_factory() as session:
