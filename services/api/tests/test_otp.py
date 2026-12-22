@@ -168,11 +168,9 @@ async def test_verify_creates_user_account_and_tokens(
         )
         document_ids = [consent.legal_document_id for consent in consents]
         documents = list(
-            (
-                await s.execute(
-                    select(LegalDocument).where(LegalDocument.id.in_(document_ids))
-                )
-            ).scalars().all()
+            (await s.execute(select(LegalDocument).where(LegalDocument.id.in_(document_ids))))
+            .scalars()
+            .all()
         )
         otp = await s.get(OtpCode, uuid.UUID(body["verification_id"]))
 
@@ -191,13 +189,10 @@ async def test_verify_creates_user_account_and_tokens(
     assert len(consents) == 2
     assert all(consent.accepted_at is not None for consent in consents)
     assert otp.consumed_at is not None
-    assert {
-               (document.type, document.version)
-               for document in documents
-           } == {
-               (LegalDocumentType.TERMS, 1),
-               (LegalDocumentType.PRIVACY, 1),
-           }
+    assert {(document.type, document.version) for document in documents} == {
+        (LegalDocumentType.TERMS, 1),
+        (LegalDocumentType.PRIVACY, 1),
+    }
 
 
 async def test_verify_wrong_code_decrements_attempts(api, sms, session_factory):
