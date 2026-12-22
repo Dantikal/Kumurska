@@ -1,8 +1,9 @@
 # app/modules/users/models.py
-from datetime import date
+import uuid
+from datetime import date, datetime
 from enum import StrEnum
 
-from sqlalchemy import String
+from sqlalchemy import DateTime, ForeignKey, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -23,3 +24,26 @@ class User(IdMixin, TimestampMixin, Base):
     birth_date: Mapped[date]
     password_hash: Mapped[str | None] = mapped_column(String(255))
     status: Mapped[UserStatus] = mapped_column(enum_column(UserStatus), default=UserStatus.ACTIVE)
+
+
+class UserConsent(IdMixin, Base):
+    __tablename__ = "user_consents"
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id",
+            "legal_document_id",
+            name="uq_user_consents_user_document",
+        ),
+    )
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id"),
+        index=True,
+    )
+    legal_document_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("legal_documents.id"),
+        index=True,
+    )
+    accepted_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+    )
