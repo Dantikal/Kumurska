@@ -1,5 +1,5 @@
 import asyncio
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from uuid import UUID, uuid4
 
@@ -13,13 +13,19 @@ from app.modules.loyalty.models import (
     BonusAccount,
     BonusTransaction,
     LoyaltyLevel,
+    PointReservation,
+    ReservationStatus,
     TransactionStatus,
     TransactionType,
 )
 from app.modules.purchases import repository
 from app.modules.purchases.models import Purchase, PurchaseItem, PurchaseStatus
 from app.modules.purchases.schemas import PurchaseCreate, PurchaseItemCreate
-from app.modules.purchases.service import confirm_purchase, record_purchase
+from app.modules.purchases.service import (
+    calculate_purchase_request_hash,
+    confirm_purchase,
+    record_purchase,
+)
 from app.modules.users.models import User
 
 
@@ -33,6 +39,72 @@ async def create_user(session: AsyncSession, phone: str) -> User:
     session.add(user)
     await session.flush()
     return user
+
+
+def test_purchase_request_hash_is_stable():
+    data = PurchaseCreate(
+        source="test",
+        external_id="hash-001",
+        user_id=uuid4(),
+        items=[
+            {
+                "name": "Тестовый товар",
+                "quantity": 2,
+                "unit_price": Decimal("500.00"),
+                "line_total": Decimal("1000.00"),
+            }
+        ],
+        total_amount=Decimal("1000.00"),
+        paid_amount=Decimal("1000.00"),
+        purchased_at=datetime(2026, 10, 12, tzinfo=UTC),
+    )
+
+    first_hash = calculate_purchase_request_hash(data)
+    second_hash = calculate_purchase_request_hash(data)
+
+    assert first_hash == second_hash
+    assert len(first_hash) == 32
+
+
+def test_purchase_request_hash_changes_when_request_changes():
+    user_id = uuid4()
+
+    first_data = PurchaseCreate(
+        source="test",
+        external_id="hash-002",
+        user_id=user_id,
+        items=[
+            {
+                "name": "Тестовый товар",
+                "quantity": 1,
+                "unit_price": Decimal("500.00"),
+                "line_total": Decimal("500.00"),
+            }
+        ],
+        total_amount=Decimal("500.00"),
+        paid_amount=Decimal("500.00"),
+        purchased_at=datetime(2026, 10, 12, tzinfo=UTC),
+    )
+
+    changed_data = first_data.model_copy(update={"total_amount": Decimal("600.00")})
+
+    assert calculate_purchase_request_hash(first_data) != calculate_purchase_request_hash(
+        changed_data
+    )
+
+    first_store_id = uuid4()
+    second_store_id = uuid4()
+
+    first_store_hash = calculate_purchase_request_hash(
+        first_data,
+        store_id=first_store_id,
+    )
+    second_store_hash = calculate_purchase_request_hash(
+        first_data,
+        store_id=second_store_id,
+    )
+
+    assert first_store_hash != second_store_hash
 
 
 async def create_purchase(
@@ -115,6 +187,65 @@ async def test_confirm_purchase_with_insufficient_points(session_factory):
             user.id,
         )
         assert transactions == []
+
+        await session.rollback()
+
+
+@pytest.mark.anyio
+async def test_confirm_purchase_cannot_spend_points_reserved_by_pos_quote(
+    session_factory,
+):
+    async with session_factory() as session:
+        user = await create_user(session, "+996700000133")
+
+        level = LoyaltyLevel(
+            name="Тестовый уровень",
+            cashback_percent=Decimal("5.00"),
+            threshold=Decimal("0"),
+            effective_from=datetime(2026, 1, 1, tzinfo=UTC),
+        )
+        session.add(level)
+        await session.flush()
+
+        account = BonusAccount(
+            user_id=user.id,
+            level_id=level.id,
+            balance=500,
+            accumulated_total=Decimal("0"),
+        )
+        session.add(account)
+        await session.flush()
+
+        purchase = Purchase(
+            user_id=user.id,
+            source="test",
+            external_id=str(uuid4()),
+            total_amount=Decimal("1000.00"),
+            paid_amount=Decimal("750.00"),
+            points_to_redeem=250,
+            purchased_at=datetime.now(UTC),
+            status=PurchaseStatus.PENDING,
+        )
+        session.add(purchase)
+        await session.flush()
+
+        reservation = PointReservation(
+            purchase_id=purchase.id,
+            account_id=account.id,
+            points=300,
+            status=ReservationStatus.ACTIVE,
+            expires_at=datetime.now(UTC) + timedelta(minutes=5),
+        )
+        session.add(reservation)
+        await session.flush()
+
+        with pytest.raises(ApiError) as exc_info:
+            await confirm_purchase(session, purchase.id)
+
+        assert exc_info.value.status_code == 409
+        assert exc_info.value.code == "INSUFFICIENT_POINTS"
+        assert account.balance == 500
+        assert purchase.status == PurchaseStatus.PENDING
 
         await session.rollback()
 
@@ -625,6 +756,11 @@ async def test_confirm_purchase_twice_does_not_duplicate_rewards(session_factory
         )
 
         assert len(transactions) == 2
+        assert {transaction.type for transaction in transactions} == {
+            TransactionType.REDEMPTION,
+            TransactionType.ACCRUAL,
+        }
+        assert {transaction.amount for transaction in transactions} == {-300, 109}
 
         await session.commit()
 
@@ -702,6 +838,8 @@ async def test_record_purchase_creates_pending_purchase(session_factory):
         assert purchase.source == "test"
         assert purchase.external_id == "external-001"
         assert purchase.points_to_redeem == 0
+        assert purchase.request_hash == calculate_purchase_request_hash(data)
+        assert len(purchase.request_hash) == 32
 
         items = await repository.get_purchase_items(session, purchase.id)
 
@@ -709,6 +847,92 @@ async def test_record_purchase_creates_pending_purchase(session_factory):
         assert items[0].name == "Тестовый товар"
 
         await session.commit()
+
+
+@pytest.mark.anyio
+async def test_record_purchase_rejects_changed_amount(session_factory):
+    async with session_factory() as session:
+        user = await create_user(session, "+996700000150")
+
+        data = PurchaseCreate(
+            source="test",
+            external_id="external-conflict-amount-001",
+            user_id=user.id,
+            items=[
+                {
+                    "name": "Тестовый товар",
+                    "quantity": 1,
+                    "unit_price": Decimal("1000.00"),
+                    "line_total": Decimal("1000.00"),
+                }
+            ],
+            total_amount=Decimal("1000.00"),
+            paid_amount=Decimal("1000.00"),
+            purchased_at=datetime(2026, 10, 12, tzinfo=UTC),
+        )
+
+        await record_purchase(session, data)
+
+        changed_data = data.model_copy(
+            update={
+                "total_amount": Decimal("1200.00"),
+                "paid_amount": Decimal("1200.00"),
+            }
+        )
+
+        with pytest.raises(ApiError) as exc_info:
+            await record_purchase(session, changed_data)
+
+        assert exc_info.value.status_code == 409
+        assert exc_info.value.code == "IDEMPOTENCY_CONFLICT"
+
+        await session.rollback()
+
+
+@pytest.mark.anyio
+async def test_record_purchase_rejects_changed_items(session_factory):
+    async with session_factory() as session:
+        user = await create_user(session, "+996700000151")
+
+        data = PurchaseCreate(
+            source="test",
+            external_id="external-conflict-items-001",
+            user_id=user.id,
+            items=[
+                {
+                    "name": "Товар А",
+                    "quantity": 1,
+                    "unit_price": Decimal("500.00"),
+                    "line_total": Decimal("500.00"),
+                }
+            ],
+            total_amount=Decimal("500.00"),
+            paid_amount=Decimal("500.00"),
+            purchased_at=datetime(2026, 10, 12, tzinfo=UTC),
+        )
+
+        await record_purchase(session, data)
+
+        changed_data = data.model_copy(
+            update={
+                "items": [
+                    PurchaseItemCreate(
+                        name="Товар Б",
+                        quantity=1,
+                        unit_price=Decimal("500.00"),
+                        line_total=Decimal("500.00"),
+                    )
+                ]
+            }
+        )
+
+        with pytest.raises(ApiError) as exc_info:
+            await record_purchase(session, changed_data)
+
+        assert exc_info.value.status_code == 409
+        assert exc_info.value.code == "IDEMPOTENCY_CONFLICT"
+
+        await session.rollback()
 
 
 @pytest.mark.anyio
@@ -820,6 +1044,103 @@ async def test_record_purchase_handles_concurrent_duplicate_requests(
 
         items = await repository.get_purchase_items(session, purchase.id)
         assert len(items) == 1
+
+
+@pytest.mark.anyio
+async def test_record_purchase_rejects_concurrent_conflicting_requests(
+    session_factory,
+    monkeypatch,
+):
+    async with session_factory() as session:
+        user = await create_user(session, "+996700000152")
+        await session.commit()
+        user_id = user.id
+
+    data = PurchaseCreate(
+        source="test",
+        external_id="external-concurrent-conflict-001",
+        user_id=user_id,
+        items=[
+            {
+                "name": "Товар А",
+                "quantity": 1,
+                "unit_price": Decimal("1000.00"),
+                "line_total": Decimal("1000.00"),
+            }
+        ],
+        total_amount=Decimal("1000.00"),
+        paid_amount=Decimal("1000.00"),
+        purchased_at=datetime(2026, 10, 12, tzinfo=UTC),
+    )
+
+    changed_data = data.model_copy(
+        update={
+            "items": [
+                PurchaseItemCreate(
+                    name="Товар Б",
+                    quantity=1,
+                    unit_price=Decimal("1000.00"),
+                    line_total=Decimal("1000.00"),
+                )
+            ]
+        }
+    )
+
+    original_lookup = repository.get_purchase_by_external_id
+    lookup_calls = 0
+    both_checked = asyncio.Event()
+
+    async def synchronized_lookup(session, source, external_id):
+        nonlocal lookup_calls
+        lookup_calls += 1
+
+        if lookup_calls == 2:
+            both_checked.set()
+
+        if lookup_calls <= 2:
+            await both_checked.wait()
+
+        return await original_lookup(session, source, external_id)
+
+    monkeypatch.setattr(
+        repository,
+        "get_purchase_by_external_id",
+        synchronized_lookup,
+    )
+
+    async def create_concurrently(request_data):
+        async with session_factory() as session:
+            purchase = await record_purchase(session, request_data)
+            await session.commit()
+            return purchase.id
+
+    results = await asyncio.gather(
+        create_concurrently(data),
+        create_concurrently(changed_data),
+        return_exceptions=True,
+    )
+
+    successful = [result for result in results if isinstance(result, UUID)]
+    errors = [result for result in results if isinstance(result, ApiError)]
+
+    assert len(successful) == 1
+    assert len(errors) == 1
+    assert errors[0].status_code == 409
+    assert errors[0].code == "IDEMPOTENCY_CONFLICT"
+
+    async with session_factory() as session:
+        purchase = await repository.get_purchase_by_external_id(
+            session,
+            data.source,
+            data.external_id,
+        )
+
+        assert purchase is not None
+        assert purchase.id == successful[0]
+        assert purchase.request_hash in (
+            calculate_purchase_request_hash(data),
+            calculate_purchase_request_hash(changed_data),
+        )
 
 
 @pytest.mark.anyio

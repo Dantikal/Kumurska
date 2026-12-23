@@ -14,6 +14,7 @@ from app.modules.loyalty import repository
 from app.modules.loyalty.models import (
     BonusAccount,
     BonusTransaction,
+    LoyaltyLevel,
     TransactionStatus,
     TransactionType,
 )
@@ -65,6 +66,99 @@ async def get_purchase_rewards(
     return points_redeemed, cashback_earned
 
 
+async def apply_purchase_refund(
+    session: AsyncSession,
+    purchase_id: UUID,
+    refund_id: UUID,
+    user_id: UUID,
+    refund_amount: Decimal,
+    total_refunded: Decimal,
+    purchase_total: Decimal,
+) -> None:
+    """Компенсирует бонусные операции пропорционально возврату."""
+    account_data = await repository.get_account_for_update(
+        session,
+        user_id,
+    )
+
+    if account_data is None:
+        raise ApiError(
+            404,
+            "BONUS_ACCOUNT_NOT_FOUND",
+            "Бонусный счёт не найден",
+        )
+
+    account, _ = account_data
+
+    transactions = await repository.get_purchase_transactions(
+        session,
+        purchase_id,
+        user_id,
+    )
+
+    points_redeemed = abs(
+        sum(
+            transaction.amount
+            for transaction in transactions
+            if transaction.type == TransactionType.REDEMPTION
+        )
+    )
+    cashback_earned = sum(
+        transaction.amount
+        for transaction in transactions
+        if transaction.type == TransactionType.ACCRUAL
+    )
+
+    previous_refunded = total_refunded - refund_amount
+
+    points_before = int(Decimal(points_redeemed) * previous_refunded / purchase_total)
+    points_after = (
+        points_redeemed
+        if total_refunded == purchase_total
+        else int(Decimal(points_redeemed) * total_refunded / purchase_total)
+    )
+
+    cashback_before = int(Decimal(cashback_earned) * previous_refunded / purchase_total)
+    cashback_after = (
+        cashback_earned
+        if total_refunded == purchase_total
+        else int(Decimal(cashback_earned) * total_refunded / purchase_total)
+    )
+
+    points_to_restore = points_after - points_before
+    cashback_to_reverse = cashback_after - cashback_before
+
+    if points_to_restore:
+        session.add(
+            BonusTransaction(
+                account_id=account.id,
+                purchase_id=purchase_id,
+                refund_id=refund_id,
+                type=TransactionType.REFUND,
+                amount=points_to_restore,
+                reason="Возврат ранее списанных бонусов",
+                status=TransactionStatus.CONFIRMED,
+            )
+        )
+
+    if cashback_to_reverse:
+        session.add(
+            BonusTransaction(
+                account_id=account.id,
+                purchase_id=purchase_id,
+                refund_id=refund_id,
+                type=TransactionType.REFUND,
+                amount=-cashback_to_reverse,
+                reason="Отмена кешбэка по возврату",
+                status=TransactionStatus.CONFIRMED,
+            )
+        )
+
+    account.balance += points_to_restore - cashback_to_reverse
+
+    await session.flush()
+
+
 async def get_account(
     session: AsyncSession,
     user_id: uuid.UUID,
@@ -95,35 +189,23 @@ async def get_account(
     )
 
 
-async def apply_purchase_rewards(
+async def _apply_purchase_rewards_to_account(
     session: AsyncSession,
     purchase_id: uuid.UUID,
-    user_id: uuid.UUID,
+    account: BonusAccount,
+    current_level: LoyaltyLevel,
     paid_amount: Decimal,
     points_to_redeem: int,
     purchased_at: datetime,
 ) -> tuple[int, int]:
-    """Начисляет кешбэк и списывает баллы за подтверждённую покупку."""
-
-    account_data = await repository.get_account_for_update(
-        session,
-        user_id,
-    )
-
-    if account_data is None:
-        raise ApiError(
-            404,
-            "BONUS_ACCOUNT_NOT_FOUND",
-            "Бонусный счёт не найден",
-        )
-
-    account, current_level = account_data
-    if points_to_redeem > account.balance:
+    """Начисляет кешбэк и списывает баллы на уже заблокированном счёте."""
+    if points_to_redeem > 0 and points_to_redeem > account.balance:
         raise ApiError(
             409,
             "INSUFFICIENT_POINTS",
             "Недостаточно бонусных баллов для списания",
         )
+
     level = await repository.get_level_for_purchase(
         session,
         current_level.threshold,
@@ -165,6 +247,61 @@ async def apply_purchase_rewards(
     await session.flush()
 
     return points_to_redeem, cashback_earned
+
+
+async def apply_purchase_rewards(
+    session: AsyncSession,
+    purchase_id: uuid.UUID,
+    user_id: uuid.UUID,
+    paid_amount: Decimal,
+    points_to_redeem: int,
+    purchased_at: datetime,
+    exclude_quote_id: uuid.UUID | None = None,
+) -> tuple[int, int]:
+    """Начисляет кешбэк и списывает баллы за подтверждённую покупку."""
+    account_data = await repository.get_account_for_update(
+        session,
+        user_id,
+    )
+
+    if account_data is None:
+        raise ApiError(
+            404,
+            "BONUS_ACCOUNT_NOT_FOUND",
+            "Бонусный счёт не найден",
+        )
+
+    account, current_level = account_data
+    await repository.expire_active_reservations(
+        session,
+        account.id,
+        datetime.now(UTC),
+    )
+    reserved_points = await repository.get_active_reserved_points(
+        session,
+        account.id,
+        datetime.now(UTC),
+        exclude_quote_id=exclude_quote_id,
+    )
+
+    available_points = account.balance - reserved_points
+
+    if points_to_redeem > 0 and points_to_redeem > available_points:
+        raise ApiError(
+            409,
+            "INSUFFICIENT_POINTS",
+            "Недостаточно свободных бонусных баллов для списания",
+        )
+
+    return await _apply_purchase_rewards_to_account(
+        session=session,
+        purchase_id=purchase_id,
+        account=account,
+        current_level=current_level,
+        paid_amount=paid_amount,
+        points_to_redeem=points_to_redeem,
+        purchased_at=purchased_at,
+    )
 
 
 def _encode_transaction_cursor(transaction: BonusTransaction) -> str:
