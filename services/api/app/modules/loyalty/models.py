@@ -8,9 +8,11 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     Numeric,
     String,
+    UniqueConstraint,
     func,
 )
 from sqlalchemy.orm import Mapped, mapped_column
@@ -40,6 +42,13 @@ class TransactionStatus(StrEnum):
     PENDING = "pending"
     CONFIRMED = "confirmed"
     CANCELLED = "cancelled"
+
+
+class ReservationStatus(StrEnum):
+    ACTIVE = "active"
+    CONFIRMED = "confirmed"
+    CANCELLED = "cancelled"
+    EXPIRED = "expired"
 
 
 class LoyaltyLevel(IdMixin, TimestampMixin, Base):
@@ -75,6 +84,79 @@ class BonusAccount(IdMixin, TimestampMixin, Base):
     )
 
 
+class PointReservation(IdMixin, TimestampMixin, Base):
+    __tablename__ = "point_reservations"
+    __table_args__ = (
+        CheckConstraint(
+            "points > 0",
+            name="reservation_points_positive",
+        ),
+        CheckConstraint(
+            "quote_id IS NOT NULL OR purchase_id IS NOT NULL",
+            name="reservation_quote_or_purchase_required",
+        ),
+        UniqueConstraint(
+            "quote_id",
+            name="uq_point_reservations_quote_id",
+        ),
+        UniqueConstraint(
+            "purchase_id",
+            name="uq_point_reservations_purchase_id",
+        ),
+        Index(
+            "ix_point_reservations_account_status_expires",
+            "account_id",
+            "status",
+            "expires_at",
+        ),
+    )
+
+    quote_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("purchase_quotes.id"),
+        nullable=True,
+    )
+    purchase_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("purchases.id"),
+        nullable=True,
+    )
+    account_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("bonus_accounts.id"),
+    )
+    points: Mapped[int] = mapped_column(Integer)
+    status: Mapped[ReservationStatus] = mapped_column(
+        enum_column(ReservationStatus),
+        default=ReservationStatus.ACTIVE,
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class LoyaltyProgramSettings(Base):
+    __tablename__ = "loyalty_program_settings"
+    __table_args__ = (
+        CheckConstraint("id = 1", name="loyalty_program_settings_singleton"),
+        CheckConstraint(
+            "max_redeem_percent >= 0 AND max_redeem_percent <= 100",
+            name="max_redeem_percent_range",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    max_redeem_percent: Mapped[Decimal] = mapped_column(
+        Numeric(5, 2),
+        default=Decimal("50.00"),
+        server_default="50.00",
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+
+
 class BonusTransaction(IdMixin, Base):
     __tablename__ = "bonus_transactions"
 
@@ -83,6 +165,11 @@ class BonusTransaction(IdMixin, Base):
 
     account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("bonus_accounts.id"), index=True)
     purchase_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("purchases.id"), nullable=True)
+    refund_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("purchase_refunds.id"),
+        nullable=True,
+        index=True,
+    )
     type: Mapped[TransactionType] = mapped_column(enum_column(TransactionType))
     amount: Mapped[int] = mapped_column(Integer)
     reason: Mapped[str | None] = mapped_column(String(255), nullable=True)

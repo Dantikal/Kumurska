@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     otp_max_attempts: int = 5
     otp_secret: str = INSECURE_SECRET
     qr_ttl_seconds: int = 60
+    pos_quote_ttl_seconds: int = 300
     jwt_secret: str = INSECURE_SECRET
     qr_secret: str = INSECURE_SECRET
     pos_secret_encryption_key: str = ""

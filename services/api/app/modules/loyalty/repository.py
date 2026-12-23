@@ -2,7 +2,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import and_, desc, or_, select
+from sqlalchemy import and_, desc, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.loyalty.models import (
@@ -11,8 +11,12 @@ from app.modules.loyalty.models import (
     BonusTransaction,
     LevelStatus,
     LoyaltyLevel,
+    LoyaltyProgramSettings,
+    PointReservation,
+    ReservationStatus,
     TransactionStatus,
 )
+from app.modules.purchases.models import PurchaseEvent
 from app.modules.users.models import User, UserStatus
 
 
@@ -77,6 +81,24 @@ async def get_account_for_update(
         .join(LoyaltyLevel, LoyaltyLevel.id == BonusAccount.level_id)
         .where(
             BonusAccount.user_id == user_id,
+            BonusAccount.status == AccountStatus.ACTIVE,
+        )
+        .with_for_update(of=BonusAccount)
+    )
+
+    result = await session.execute(stmt)
+    return result.one_or_none()
+
+
+async def get_account_for_update_by_id(
+    session: AsyncSession,
+    account_id: uuid.UUID,
+) -> tuple[BonusAccount, LoyaltyLevel] | None:
+    stmt = (
+        select(BonusAccount, LoyaltyLevel)
+        .join(LoyaltyLevel, LoyaltyLevel.id == BonusAccount.level_id)
+        .where(
+            BonusAccount.id == account_id,
             BonusAccount.status == AccountStatus.ACTIVE,
         )
         .with_for_update(of=BonusAccount)
@@ -161,3 +183,91 @@ async def get_account_for_pos(
 
     result = await session.execute(stmt)
     return result.one_or_none()
+
+
+async def get_active_reserved_points(
+    session: AsyncSession,
+    account_id: uuid.UUID,
+    now: datetime,
+    exclude_quote_id: uuid.UUID | None = None,
+) -> int:
+
+    stmt = select(func.coalesce(func.sum(PointReservation.points), 0)).where(
+        PointReservation.account_id == account_id,
+        PointReservation.status == ReservationStatus.ACTIVE,
+        PointReservation.expires_at > now,
+    )
+
+    if exclude_quote_id is not None:
+        stmt = stmt.where(
+            or_(
+                PointReservation.quote_id.is_(None),
+                PointReservation.quote_id != exclude_quote_id,
+            )
+        )
+
+    result = await session.execute(stmt)
+    return result.scalar_one()
+
+
+async def expire_active_reservations(
+    session: AsyncSession,
+    account_id: uuid.UUID,
+    now: datetime,
+) -> None:
+    stmt = (
+        update(PointReservation)
+        .where(
+            PointReservation.account_id == account_id,
+            PointReservation.status == ReservationStatus.ACTIVE,
+            PointReservation.expires_at <= now,
+        )
+        .values(status=ReservationStatus.EXPIRED)
+    )
+    await session.execute(stmt)
+
+
+async def get_reservation_for_update(
+    session: AsyncSession,
+    purchase_id: uuid.UUID,
+) -> PointReservation | None:
+    stmt = (
+        select(PointReservation)
+        .where(PointReservation.purchase_id == purchase_id)
+        .with_for_update()
+    )
+
+    return (await session.execute(stmt)).scalar_one_or_none()
+
+
+async def get_reservation_for_update_by_quote_id(
+    session: AsyncSession,
+    quote_id: uuid.UUID,
+) -> PointReservation | None:
+    stmt = select(PointReservation).where(PointReservation.quote_id == quote_id).with_for_update()
+
+    return (await session.execute(stmt)).scalar_one_or_none()
+
+
+async def create_reservation(
+    session: AsyncSession,
+    reservation: PointReservation,
+) -> PointReservation:
+    session.add(reservation)
+    await session.flush()
+    return reservation
+
+
+async def get_program_settings(
+    session: AsyncSession,
+) -> LoyaltyProgramSettings | None:
+    stmt = select(LoyaltyProgramSettings).where(LoyaltyProgramSettings.id == 1)
+
+    return (await session.execute(stmt)).scalar_one_or_none()
+
+
+def add_purchase_event(
+    session: AsyncSession,
+    event: PurchaseEvent,
+) -> None:
+    session.add(event)
